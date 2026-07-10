@@ -2,6 +2,7 @@ package com.example.emergensee
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,17 +22,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
 import com.example.emergensee.ui.theme.EmergenseeTheme
 import com.google.android.gms.location.LocationServices
 import io.github.jan.supabase.functions.functions
+import io.github.jan.supabase.storage.storage
 import io.ktor.client.call.body
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.Serializable
+import java.io.File
 
 @Serializable
 data class ReportPayload(
@@ -46,6 +52,7 @@ data class ReportPayload(
 
 // TODO: replace with the real logged-in user's ID once Auth is wired up.
 const val TEMP_REPORTER_ID = "f658809a-06c5-4458-9b22-50f17e5536e6"
+const val MEDIA_BUCKET = "report-media"
 
 data class EmergencyTypeOption(
     val key: String,
@@ -76,6 +83,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Creates a fresh, unique file in the app's external Pictures dir,
+// and returns a content:// Uri for it via FileProvider (matches the
+// authority + path config from AndroidManifest.xml / file_paths.xml).
+private fun createImageUri(context: android.content.Context): Uri {
+    val picturesDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "")
+    if (!picturesDir.exists()) picturesDir.mkdirs()
+    val imageFile = File(picturesDir, "report_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imageFile)
+}
+
 @Composable
 fun ReportFormScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -89,18 +106,49 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted -> hasLocationPermission = granted }
 
-    var selectedType by remember { mutableStateOf(emergencyTypeOptions[1]) } // default: Fire
-    var severityValue by remember { mutableFloatStateOf(0.5f) } // 0=minor .. 1=critical
-    var statusText by remember { mutableStateOf<String?>(null) }
-    var isSubmitting by remember { mutableStateOf(false) }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
+    // --- Camera capture state ---
+    var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
+    var capturedImageUri by remember { mutableStateOf<Uri?>(null) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        if (success) {
+            capturedImageUri = pendingImageUri
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        if (granted) {
+            val uri = createImageUri(context)
+            pendingImageUri = uri
+            cameraLauncher.launch(uri)
+        }
+    }
+
+    var selectedType by remember { mutableStateOf(emergencyTypeOptions[1]) } // default: Fire
+    var severityValue by remember { mutableFloatStateOf(0.5f) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var isSuccessMessage by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!hasLocationPermission) {
-            permissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
         }
     }
 
@@ -124,17 +172,27 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
             .background(Color.White)
             .padding(20.dp)
     ) {
-        Text(text = "Report Incident", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            text = "Report Incident",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color(0xFF212121)
+        )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "Help your community stay safe by reporting real-time emergencies.",
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.Gray
+            color = Color(0xFF616161)
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
-        Text(text = "What are you reporting?", fontWeight = FontWeight.SemiBold)
-        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "What are you reporting?",
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+            color = Color(0xFF212121)
+        )
+        Spacer(modifier = Modifier.height(16.dp))
 
         // --- Icon grid, 2 columns ---
         emergencyTypeOptions.chunked(2).forEach { rowItems ->
@@ -177,52 +235,79 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Add Photos / Videos", fontWeight = FontWeight.SemiBold)
+        Text(
+            text = "Add Photos / Videos",
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+            color = Color(0xFF212121)
+        )
         Spacer(modifier = Modifier.height(8.dp))
 
-        // --- Photo/video capture placeholder ---
-        // TODO: wire this up to a real camera intent / media picker and
-        // upload to Supabase Storage, then pass the resulting URL(s) in
-        // media_urls when submitting.
+        // --- Photo capture box: real camera capture + thumbnail preview ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(80.dp)
+                .height(100.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .border(
-                    width = 1.dp,
-                    color = Color(0xFFE0E0E0),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                .clickable { /* TODO: launch camera/gallery picker */ },
+                .border(width = 1.dp, color = Color(0xFFE0E0E0), shape = RoundedCornerShape(12.dp))
+                .clickable {
+                    if (hasCameraPermission) {
+                        val uri = createImageUri(context)
+                        pendingImageUri = uri
+                        cameraLauncher.launch(uri)
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(imageVector = Icons.Filled.CameraAlt, contentDescription = "Capture", tint = Color.Gray)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(text = "Tap to capture", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            if (capturedImageUri != null) {
+                AsyncImage(
+                    model = capturedImageUri,
+                    contentDescription = "Captured photo",
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(imageVector = Icons.Filled.CameraAlt, contentDescription = "Capture", tint = Color.Gray)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(text = "Tap to capture", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(text = "Severity Level: ", fontWeight = FontWeight.SemiBold)
-            Text(text = severityLabel, color = severityColor, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Severity Level",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF212121)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = severityLabel,
+                color = severityColor,
+                fontWeight = FontWeight.Bold
+            )
         }
         Slider(
             value = severityValue,
             onValueChange = { severityValue = it },
-            colors = SliderDefaults.colors(
-                thumbColor = severityColor,
-                activeTrackColor = severityColor
-            )
+            colors = SliderDefaults.colors(thumbColor = severityColor, activeTrackColor = severityColor)
         )
 
         Spacer(modifier = Modifier.height(8.dp))
 
         statusText?.let {
-            Text(text = it, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isSuccessMessage) Color(0xFF2E7D32) else Color.Unspecified,
+                fontWeight = if (isSuccessMessage) FontWeight.SemiBold else FontWeight.Normal
+            )
             Spacer(modifier = Modifier.height(8.dp))
         }
 
@@ -238,7 +323,7 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
         Button(
             onClick = {
                 if (!hasLocationPermission) {
-                    permissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                     return@Button
                 }
                 isSubmitting = true
@@ -253,6 +338,27 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
                             return@launch
                         }
 
+                        // --- Upload captured photo to Supabase Storage, if any ---
+                        val mediaUrls = mutableListOf<String>()
+                        capturedImageUri?.let { uri ->
+                            statusText = "Uploading photo..."
+                            val inputStream = context.contentResolver.openInputStream(uri)
+                            val bytes = inputStream?.readBytes()
+                            inputStream?.close()
+
+                            if (bytes != null) {
+                                val fileName = "reports/${System.currentTimeMillis()}.jpg"
+                                SupabaseClientProvider.client.storage
+                                    .from(MEDIA_BUCKET)
+                                    .upload(fileName, bytes)
+
+                                val publicUrl = SupabaseClientProvider.client.storage
+                                    .from(MEDIA_BUCKET)
+                                    .publicUrl(fileName)
+                                mediaUrls.add(publicUrl)
+                            }
+                        }
+
                         statusText = "Submitting report..."
                         val payload = ReportPayload(
                             reporter_id = TEMP_REPORTER_ID,
@@ -260,13 +366,24 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
                             description = "",
                             severity = severityKey,
                             latitude = location.latitude,
-                            longitude = location.longitude
+                            longitude = location.longitude,
+                            media_urls = mediaUrls
                         )
                         val response = SupabaseClientProvider.client.functions.invoke(
                             function = "submit-report",
                             body = payload
                         )
-                        statusText = "Report submitted: ${response.body<String>()}"
+                        statusText = "Your emergency report has been submitted successfully."
+                        isSuccessMessage = true
+                        capturedImageUri = null
+                        severityValue = 0.5f
+                        selectedType = emergencyTypeOptions[1]
+
+                        scope.launch {
+                            kotlinx.coroutines.delay(10_000)
+                            statusText = null
+                            isSuccessMessage = false
+                        }
                     } catch (e: Exception) {
                         statusText = "Error: ${e.message}"
                     } finally {
@@ -278,7 +395,12 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
                 .fillMaxWidth()
                 .height(50.dp),
             enabled = !isSubmitting,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF2E7D32),
+                disabledContainerColor = Color(0xFF2E7D32),
+                contentColor = Color.White,
+                disabledContentColor = Color.White
+            )
         ) {
             Text(if (isSubmitting) "Submitting..." else "Submit Report", color = Color.White)
         }
