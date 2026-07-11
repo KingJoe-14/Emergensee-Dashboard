@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +34,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.emergensee.ui.theme.EmergenseeTheme
 import com.google.android.gms.location.LocationServices
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.functions.functions
 import io.github.jan.supabase.storage.storage
 import io.ktor.client.call.body
@@ -72,11 +76,44 @@ val emergencyTypeOptions = listOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // osmdroid requires a configured user agent, or the tile server
+        // will block requests. Must be set before any MapView is created.
+        org.osmdroid.config.Configuration.getInstance().userAgentValue = packageName
         enableEdgeToEdge()
         setContent {
             EmergenseeTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    ReportFormScreen(modifier = Modifier.padding(innerPadding))
+                    var loggedInUserId by remember {
+                        mutableStateOf(SupabaseClientProvider.client.auth.currentUserOrNull()?.id)
+                    }
+
+                    if (loggedInUserId == null) {
+                        AuthScreen(
+                            onAuthSuccess = { userId -> loggedInUserId = userId }
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            MapBackground(modifier = Modifier.fillMaxSize())
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(0.72f)
+                                    .clip(
+                                        androidx.compose.foundation.shape.RoundedCornerShape(
+                                            topStart = 24.dp,
+                                            topEnd = 24.dp
+                                        )
+                                    )
+                            ) {
+                                ReportFormScreen(
+                                    modifier = Modifier.padding(innerPadding),
+                                    reporterId = loggedInUserId!!
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -94,7 +131,7 @@ private fun createImageUri(context: android.content.Context): Uri {
 }
 
 @Composable
-fun ReportFormScreen(modifier: Modifier = Modifier) {
+fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
@@ -144,8 +181,9 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
     var selectedType by remember { mutableStateOf(emergencyTypeOptions[1]) } // default: Fire
     var severityValue by remember { mutableFloatStateOf(0.5f) }
     var statusText by remember { mutableStateOf<String?>(null) }
-    var isSuccessMessage by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var isSuccessMessage by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         if (!hasLocationPermission) {
             locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -170,6 +208,7 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxSize()
             .background(Color.White)
+            .verticalScroll(rememberScrollState())
             .padding(20.dp)
     ) {
         Text(
@@ -361,7 +400,7 @@ fun ReportFormScreen(modifier: Modifier = Modifier) {
 
                         statusText = "Submitting report..."
                         val payload = ReportPayload(
-                            reporter_id = TEMP_REPORTER_ID,
+                            reporter_id = reporterId,
                             emergency_type = selectedType.key,
                             description = "",
                             severity = severityKey,
