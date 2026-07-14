@@ -4,6 +4,8 @@ import 'leaflet/dist/leaflet.css'
 import L from 'leaflet'
 import { supabase } from '../supabaseClient'
 import SosMonitor from './SosMonitor'
+import IncidentHistory from './IncidentHistory'
+import IncidentReportModal from './IncidentReportModal'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -14,20 +16,12 @@ L.Icon.Default.mergeOptions({
 
 const ACCRA_CENTER = [5.6037, -0.187]
 
-const SEVERITY_TIERS = [
-    { key: 'all', label: 'All', color: '#616161' },
-    { key: 'critical', label: 'Critical', color: '#D32F2F' },
-    { key: 'severe', label: 'Severe', color: '#F57C00' },
-    { key: 'moderate', label: 'Moderate', color: '#F9A825' },
-    { key: 'minor', label: 'Minor', color: '#2E7D32' },
-]
-
 function severityLevel(severity) {
     switch (severity) {
         case 'critical': return { label: 'CRITICAL', color: '#D32F2F', tier: 'critical' }
-        case 'severe': return { label: 'SEVERE', color: '#F57C00', tier: 'severe' }
-        case 'moderate': return { label: 'MODERATE', color: '#F9A825', tier: 'moderate' }
-        default: return { label: 'MINOR', color: '#2E7D32', tier: 'minor' }
+        case 'severe': return { label: 'SEVERE', color: '#F57C00', tier: 'warning' }
+        case 'moderate': return { label: 'MODERATE', color: '#F9A825', tier: 'warning' }
+        default: return { label: 'MINOR', color: '#2E7D32', tier: 'all' }
     }
 }
 
@@ -47,29 +41,6 @@ function MapRecenter({ target }) {
     return null
 }
 
-function LogoIcon() {
-    return (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-                <linearGradient id="pinGradient" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#6C7CF5" />
-                    <stop offset="100%" stopColor="#8B3BF5" />
-                </linearGradient>
-            </defs>
-            <path
-                d="M12 2C7.58 2 4 5.58 4 10C4 15.5 12 22 12 22C12 22 20 15.5 20 10C20 5.58 16.42 2 12 2Z"
-                fill="url(#pinGradient)"
-            />
-            <path
-                d="M12 6.5V13.5M8.5 10H15.5"
-                stroke="#fff"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-            />
-        </svg>
-    )
-}
-
 export default function Dashboard({ userId, agencyName }) {
     const [activeTab, setActiveTab] = useState('incidents')
     const [incidents, setIncidents] = useState([])
@@ -78,6 +49,7 @@ export default function Dashboard({ userId, agencyName }) {
     const [isResolving, setIsResolving] = useState(false)
     const [searchQuery, setSearchQuery] = useState('')
     const [severityFilter, setSeverityFilter] = useState('all')
+    const [showReportModal, setShowReportModal] = useState(false)
 
     async function loadIncidents() {
         const { data, error } = await supabase
@@ -135,10 +107,7 @@ export default function Dashboard({ userId, agencyName }) {
             {/* --- Top nav --- */}
             <div style={styles.topNav}>
                 <div style={styles.topNavLeft}>
-                    <span style={styles.logo}>
-                        <LogoIcon />
-                        Ermergensee
-                    </span>
+                    <span style={styles.logo}>🛡 Ermergensee</span>
                     <button
                         style={{ ...styles.navTab, ...(activeTab === 'incidents' ? styles.navTabActive : {}) }}
                         onClick={() => setActiveTab('incidents')}
@@ -151,6 +120,14 @@ export default function Dashboard({ userId, agencyName }) {
                     >
                         SOS Alerts
                     </button>
+                    <button
+                        style={{ ...styles.navTab, ...(activeTab === 'history' ? styles.navTabActive : {}) }}
+                        onClick={() => setActiveTab('history')}
+                    >
+                        History
+                    </button>
+                    <span style={styles.navTabDisabled} title="Not built yet">Resources</span>
+                    <span style={styles.navTabDisabled} title="Not built yet">Analytics</span>
                 </div>
                 <div style={styles.topNavRight}>
                     <span style={styles.agencyName}>{agencyName || 'Official'}</span>
@@ -160,6 +137,8 @@ export default function Dashboard({ userId, agencyName }) {
 
             {activeTab === 'sos' ? (
                 <SosMonitor />
+            ) : activeTab === 'history' ? (
+                <IncidentHistory userId={userId} />
             ) : (
                 <div style={styles.body}>
                     {/* --- Sidebar --- */}
@@ -178,23 +157,18 @@ export default function Dashboard({ userId, agencyName }) {
                         />
 
                         <div style={styles.filterRow}>
-                            {SEVERITY_TIERS.map(({ key, label, color }) => {
-                                const isActive = severityFilter === key
-                                return (
-                                    <button
-                                        key={key}
-                                        onClick={() => setSeverityFilter(key)}
-                                        style={{
-                                            ...styles.filterButton,
-                                            ...(isActive
-                                                ? { backgroundColor: color, color: '#fff' }
-                                                : { color, border: `1px solid ${color}40` }),
-                                        }}
-                                    >
-                                        {label}
-                                    </button>
-                                )
-                            })}
+                            {['critical', 'warning', 'all'].map((tier) => (
+                                <button
+                                    key={tier}
+                                    onClick={() => setSeverityFilter(tier)}
+                                    style={{
+                                        ...styles.filterButton,
+                                        ...(severityFilter === tier ? styles.filterButtonActive : {}),
+                                    }}
+                                >
+                                    {tier.charAt(0).toUpperCase() + tier.slice(1)}
+                                </button>
+                            ))}
                         </div>
 
                         {errorText && <p style={styles.error}>{errorText}</p>}
@@ -254,10 +228,10 @@ export default function Dashboard({ userId, agencyName }) {
                             <div style={styles.selectedPanel}>
                                 <div style={styles.selectedPanelHeader}>
                                     <span style={styles.selectedPanelLabel}>SELECTED INCIDENT</span>
-                                    <span onClick={() => setSelectedIncident(null)} style={styles.closeX}>?</span>
+                                    <span onClick={() => setSelectedIncident(null)} style={styles.closeX}>✕</span>
                                 </div>
                                 <p style={styles.selectedTitle}>
-                                    ? {selectedIncident.severity.charAt(0).toUpperCase() + selectedIncident.severity.slice(1)}{' '}
+                                    🔴 {selectedIncident.severity.charAt(0).toUpperCase() + selectedIncident.severity.slice(1)}{' '}
                                     {selectedIncident.emergency_type.charAt(0).toUpperCase() + selectedIncident.emergency_type.slice(1)}
                                 </p>
                                 <p style={styles.selectedSub}>
@@ -267,17 +241,23 @@ export default function Dashboard({ userId, agencyName }) {
                                 <div style={styles.statRow}>
                                     <div>
                                         <p style={styles.statLabel}>STATUS</p>
-                                        <p style={styles.statValueActive}>? Active</p>
+                                        <p style={styles.statValueActive}>● Active</p>
                                     </div>
                                     <div>
                                         <p style={styles.statLabel}>REPORTS</p>
+                                        {/* "Units on scene" from the mockup isn't tracked in the
+                        backend yet — showing real report_count instead as
+                        the closest honest equivalent for now. */}
                                         <p style={styles.statValue}>{selectedIncident.report_count}</p>
                                     </div>
                                 </div>
 
                                 {errorText && <p style={styles.error}>{errorText}</p>}
 
-                                <button style={styles.viewReportButton} disabled title="Not built yet">
+                                <button
+                                    onClick={() => setShowReportModal(true)}
+                                    style={styles.viewReportButton}
+                                >
                                     View Full Report
                                 </button>
                                 <button
@@ -289,6 +269,18 @@ export default function Dashboard({ userId, agencyName }) {
                                 </button>
                             </div>
                         )}
+
+                        {showReportModal && selectedIncident && (
+                            <IncidentReportModal
+                                incident={selectedIncident}
+                                onClose={() => setShowReportModal(false)}
+                                onResolve={(clusterId) => {
+                                    handleResolve(clusterId)
+                                    setShowReportModal(false)
+                                }}
+                                isResolving={isResolving}
+                            />
+                        )}
                     </div>
                 </div>
             )}
@@ -297,14 +289,7 @@ export default function Dashboard({ userId, agencyName }) {
 }
 
 const styles = {
-    appWrapper: {
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100vh',
-        width: '100%',
-        fontFamily: 'system-ui, sans-serif',
-        backgroundColor: '#fff',
-    },
+    appWrapper: { display: 'flex', flexDirection: 'column', height: '100vh', fontFamily: 'system-ui, sans-serif' },
     topNav: {
         display: 'flex',
         justifyContent: 'space-between',
@@ -314,14 +299,7 @@ const styles = {
     },
     topNavLeft: { display: 'flex', alignItems: 'center', gap: '16px' },
     topNavRight: { display: 'flex', alignItems: 'center', gap: '12px' },
-    logo: {
-        display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        fontWeight: 800,
-        fontSize: '17px',
-        color: '#212121',
-    },
+    logo: { fontWeight: 800, fontSize: '16px', color: '#212121' },
     navTab: {
         border: 'none',
         background: 'none',
@@ -332,6 +310,7 @@ const styles = {
         color: '#616161',
     },
     navTabActive: { backgroundColor: '#212121', color: '#fff' },
+    navTabDisabled: { padding: '6px 12px', color: '#BDBDBD', cursor: 'not-allowed' },
     agencyName: { fontWeight: 600, color: '#424242' },
     signOutButton: {
         padding: '6px 12px',
@@ -366,17 +345,17 @@ const styles = {
         boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
         fontSize: '13px',
     },
-    filterRow: { display: 'flex', gap: '5px', marginTop: '10px', flexWrap: 'wrap' },
+    filterRow: { display: 'flex', gap: '6px', marginTop: '10px' },
     filterButton: {
         flex: 1,
-        minWidth: '55px',
-        padding: '6px 4px',
-        fontSize: '11px',
-        fontWeight: 600,
-        borderRadius: '20px',
+        padding: '6px',
+        fontSize: '12px',
+        borderRadius: '6px',
+        border: 'none',
         backgroundColor: '#fff',
         cursor: 'pointer',
     },
+    filterButtonActive: { backgroundColor: '#212121', color: '#fff', border: 'none' },
     incidentList: { marginTop: '14px', overflowY: 'auto', flex: 1 },
     incidentCard: {
         padding: '12px',
@@ -424,9 +403,10 @@ const styles = {
         padding: '10px',
         borderRadius: '8px',
         border: 'none',
-        backgroundColor: '#F5F5F5',
-        color: '#9E9E9E',
-        cursor: 'not-allowed',
+        backgroundColor: '#212121',
+        color: '#fff',
+        fontWeight: 600,
+        cursor: 'pointer',
     },
     resolveButton: {
         width: '100%',
