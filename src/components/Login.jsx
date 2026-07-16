@@ -1,25 +1,17 @@
 import { useState } from 'react'
 import { supabase } from '../supabaseClient'
 
+// Red emergency logo — matches the mobile app's warning-triangle mark.
 function LogoIcon() {
     return (
         <svg width="40" height="40" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-                <linearGradient id="pinGradientLogin" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#6C7CF5" />
-                    <stop offset="100%" stopColor="#8B3BF5" />
-                </linearGradient>
-            </defs>
+            <circle cx="12" cy="12" r="12" fill="#D32F2F" />
             <path
-                d="M12 2C7.58 2 4 5.58 4 10C4 15.5 12 22 12 22C12 22 20 15.5 20 10C20 5.58 16.42 2 12 2Z"
-                fill="url(#pinGradientLogin)"
+                d="M12 5.5L19 18H5L12 5.5Z"
+                fill="#fff"
             />
-            <path
-                d="M12 6.5V13.5M8.5 10H15.5"
-                stroke="#fff"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-            />
+            <rect x="11.1" y="10" width="1.8" height="3.6" fill="#D32F2F" />
+            <rect x="11.1" y="14.4" width="1.8" height="1.8" fill="#D32F2F" />
         </svg>
     )
 }
@@ -129,7 +121,7 @@ const styles = {
         alignItems: 'center',
         height: '100vh',
         width: '100%',
-        background: 'linear-gradient(135deg, #F4F5FF 0%, #F9F4FF 50%, #FFF5F8 100%)',
+        backgroundColor: '#FAFAFA',
         fontFamily: 'system-ui, sans-serif',
     },
     card: {
@@ -140,7 +132,7 @@ const styles = {
         padding: '40px 36px',
         backgroundColor: '#fff',
         borderRadius: '20px',
-        boxShadow: '0 8px 30px rgba(108, 60, 245, 0.12), 0 2px 8px rgba(0,0,0,0.04)',
+        boxShadow: '0 8px 30px rgba(211, 47, 47, 0.1), 0 2px 8px rgba(0,0,0,0.04)',
     },
     logoRow: {
         display: 'flex',
@@ -149,14 +141,14 @@ const styles = {
         width: '64px',
         height: '64px',
         borderRadius: '16px',
-        backgroundColor: '#F4F3FF',
+        backgroundColor: '#FDECEC',
         marginBottom: '16px',
     },
     title: {
         margin: 0,
         fontWeight: 800,
         fontSize: '26px',
-        color: '#1A1A2E',
+        color: '#D32F2F',
         letterSpacing: '-0.5px',
     },
     subtitle: {
@@ -191,12 +183,12 @@ const styles = {
         marginTop: '4px',
         borderRadius: '10px',
         border: 'none',
-        background: 'linear-gradient(135deg, #6C7CF5 0%, #8B3BF5 100%)',
+        backgroundColor: '#D32F2F',
         color: '#fff',
         fontWeight: 700,
         fontSize: '14px',
         cursor: 'pointer',
-        boxShadow: '0 4px 14px rgba(139, 59, 245, 0.3)',
+        boxShadow: '0 4px 14px rgba(211, 47, 47, 0.3)',
     },
     error: {
         color: '#D32F2F',
