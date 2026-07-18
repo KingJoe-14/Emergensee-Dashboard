@@ -198,6 +198,16 @@ private fun createImageUri(context: android.content.Context): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imageFile)
 }
 
+// Same idea as createImageUri, but for video recording. Uses the same
+// declared Pictures directory (file_paths.xml grants access to the whole
+// folder, regardless of file extension), so no manifest changes needed.
+private fun createVideoUri(context: android.content.Context): Uri {
+    val picturesDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "")
+    if (!picturesDir.exists()) picturesDir.mkdirs()
+    val videoFile = File(picturesDir, "report_${System.currentTimeMillis()}.mp4")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", videoFile)
+}
+
 @Composable
 fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose: () -> Unit = {}) {
     val context = LocalContext.current
@@ -224,14 +234,29 @@ fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose:
     }
 
     // --- Camera capture state ---
+    // "photo" or "video" — tracks which capture type was requested, so
+    // that after a permission grant we launch the correct one.
+    var pendingCaptureType by remember { mutableStateOf("photo") }
     var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
     var capturedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var capturedVideoUri by remember { mutableStateOf<Uri?>(null) }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         if (success) {
             capturedImageUri = pendingImageUri
+            capturedVideoUri = null // photo and video are mutually exclusive
+        }
+    }
+
+    val videoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        if (success) {
+            capturedVideoUri = pendingVideoUri
+            capturedImageUri = null // photo and video are mutually exclusive
         }
     }
 
@@ -240,11 +265,18 @@ fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose:
     ) { granted ->
         hasCameraPermission = granted
         if (granted) {
-            val uri = createImageUri(context)
-            pendingImageUri = uri
-            cameraLauncher.launch(uri)
+            if (pendingCaptureType == "video") {
+                val uri = createVideoUri(context)
+                pendingVideoUri = uri
+                videoLauncher.launch(uri)
+            } else {
+                val uri = createImageUri(context)
+                pendingImageUri = uri
+                cameraLauncher.launch(uri)
+            }
         }
     }
+
 
     var selectedType by remember { mutableStateOf(emergencyTypeOptions[1]) } // default: Fire
     var severityValue by remember { mutableFloatStateOf(0.5f) }
@@ -375,14 +407,14 @@ fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose:
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // --- Photo capture box: real camera capture + thumbnail preview ---
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(width = 1.dp, color = Color(0xFFE0E0E0), shape = RoundedCornerShape(12.dp))
-                        .clickable {
+                // --- Two capture options: Take Photo or Record Video ---
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            pendingCaptureType = "photo"
                             if (hasCameraPermission) {
                                 val uri = createImageUri(context)
                                 pendingImageUri = uri
@@ -391,20 +423,58 @@ fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose:
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             }
                         },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (capturedImageUri != null) {
-                        AsyncImage(
-                            model = capturedImageUri,
-                            contentDescription = "Captured photo",
-                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(imageVector = Icons.Filled.CameraAlt, contentDescription = "Capture", tint = Color.Gray)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(text = "Tap to capture", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(imageVector = Icons.Filled.CameraAlt, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Take Photo")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingCaptureType = "video"
+                            if (hasCameraPermission) {
+                                val uri = createVideoUri(context)
+                                pendingVideoUri = uri
+                                videoLauncher.launch(uri)
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(imageVector = Icons.Filled.Videocam, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Record Video")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // --- Preview: shows whichever of photo/video was captured ---
+                if (capturedImageUri != null || capturedVideoUri != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(width = 1.dp, color = Color(0xFFE0E0E0), shape = RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (capturedImageUri != null) {
+                            AsyncImage(
+                                model = capturedImageUri,
+                                contentDescription = "Captured photo",
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            // No thumbnail generation for video yet — showing a
+                            // clear "attached" indicator instead of a fake preview.
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(imageVector = Icons.Filled.Videocam, contentDescription = null, tint = Color(0xFF2E7D32))
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Video attached", color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -587,6 +657,24 @@ fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose:
                                             mediaUrls.add(publicUrl)
                                         }
                                     }
+                                    capturedVideoUri?.let { uri ->
+                                        statusText = "Uploading video..."
+                                        val inputStream = context.contentResolver.openInputStream(uri)
+                                        val bytes = inputStream?.readBytes()
+                                        inputStream?.close()
+
+                                        if (bytes != null) {
+                                            val fileName = "reports/${System.currentTimeMillis()}.mp4"
+                                            SupabaseClientProvider.client.storage
+                                                .from(MEDIA_BUCKET)
+                                                .upload(fileName, bytes)
+
+                                            val publicUrl = SupabaseClientProvider.client.storage
+                                                .from(MEDIA_BUCKET)
+                                                .publicUrl(fileName)
+                                            mediaUrls.add(publicUrl)
+                                        }
+                                    }
 
                                     statusText = "Submitting report..."
                                     val payload = ReportPayload(
@@ -606,6 +694,7 @@ fun ReportFormScreen(modifier: Modifier = Modifier, reporterId: String, onClose:
                                     statusText = "Your emergency report has been submitted successfully."
                                     isSuccessMessage = true
                                     capturedImageUri = null
+                                    capturedVideoUri = null
                                     severityValue = 0.5f
                                     selectedType = emergencyTypeOptions[1]
                                     selectedAuthorities = emptySet()
