@@ -99,15 +99,25 @@ export default function IncidentReportModal({ incident, onClose, onResolve, isRe
                             )}
                             {report.media_urls && report.media_urls.length > 0 && (
                                 <div style={styles.mediaRow}>
-                                    {report.media_urls.map((url, i) => (
-                                        <img
-                                            key={i}
-                                            src={url}
-                                            alt="Report evidence"
-                                            style={styles.mediaThumb}
-                                            onClick={() => setZoomedImageUrl(url)}
-                                        />
-                                    ))}
+                                    {report.media_urls.map((url, i) => {
+                                        const isVideo = /\.(mp4|mov|webm|m4v)$/i.test(url)
+                                        return isVideo ? (
+                                            <video
+                                                key={i}
+                                                src={url}
+                                                controls
+                                                style={styles.mediaVideo}
+                                            />
+                                        ) : (
+                                            <img
+                                                key={i}
+                                                src={url}
+                                                alt="Report evidence"
+                                                style={styles.mediaThumb}
+                                                onClick={() => setZoomedImageUrl(url)}
+                                            />
+                                        )
+                                    })}
                                 </div>
                             )}
                         </div>
@@ -193,6 +203,7 @@ const styles = {
     reportDescription: { margin: '6px 0 0 0', fontSize: '13px', color: '#424242' },
     mediaRow: { display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap' },
     mediaThumb: { width: '80px', height: '80px', objectFit: 'cover', borderRadius: '8px', cursor: 'pointer' },
+    mediaVideo: { width: '220px', height: '140px', borderRadius: '8px', backgroundColor: '#000' },
     resolveButtonInModal: {
         width: '100%',
         marginTop: '20px',

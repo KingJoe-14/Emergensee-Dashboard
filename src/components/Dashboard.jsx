@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import L from 'leaflet'
@@ -15,14 +15,71 @@ L.Icon.Default.mergeOptions({
 })
 
 const ACCRA_CENTER = [5.6037, -0.187]
+const SOUND_PREF_KEY = 'ermergensee_alert_sound_enabled'
+
+// Same red warning-triangle mark used on the mobile app and Login page —
+// inline SVG instead of an emoji so it can't break due to file encoding.
+function LogoIcon() {
+    return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <circle cx="12" cy="12" r="12" fill="#D32F2F" />
+            <path d="M12 5.5L19 18H5L12 5.5Z" fill="#fff" />
+            <rect x="11.1" y="10" width="1.8" height="3.6" fill="#D32F2F" />
+            <rect x="11.1" y="14.4" width="1.8" height="1.8" fill="#D32F2F" />
+        </svg>
+    )
+}
+
+function SpeakerIcon({ muted }) {
+    return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor" />
+            {muted ? (
+                <path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            ) : (
+                <path
+                    d="M16.5 8.5a5 5 0 010 7"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    fill="none"
+                />
+            )}
+        </svg>
+    )
+}
+
+// Ordered list of valid severities, used both for the filter row and for
+// validating/normalizing whatever comes back from the incident_clusters_view.
+const SEVERITY_TIERS = ['minor', 'moderate', 'severe', 'critical']
 
 function severityLevel(severity) {
     switch (severity) {
-        case 'critical': return { label: 'CRITICAL', color: '#D32F2F', tier: 'critical' }
-        case 'severe': return { label: 'SEVERE', color: '#F57C00', tier: 'warning' }
-        case 'moderate': return { label: 'MODERATE', color: '#F9A825', tier: 'warning' }
-        default: return { label: 'MINOR', color: '#2E7D32', tier: 'all' }
+        case 'critical': return { label: 'CRITICAL', color: '#D32F2F' }
+        case 'severe': return { label: 'SEVERE', color: '#F57C00' }
+        case 'moderate': return { label: 'MODERATE', color: '#F9A825' }
+        default: return { label: 'MINOR', color: '#2E7D32' }
     }
+}
+
+// Filters incidents by an exact severity match (or 'all'), and by the
+// free-text search box against emergency_type / severity.
+function filterIncidents(incidents, searchQuery, severityFilter) {
+    const query = searchQuery.trim().toLowerCase()
+
+    return incidents.filter((incident) => {
+        const incidentSeverity = (incident.severity || '').toLowerCase()
+
+        const matchesSeverity =
+            severityFilter === 'all' || incidentSeverity === severityFilter
+
+        const matchesSearch =
+            query === '' ||
+            incident.emergency_type.toLowerCase().includes(query) ||
+            incidentSeverity.includes(query)
+
+        return matchesSeverity && matchesSearch
+    })
 }
 
 function timeAgo(isoTimestamp) {
@@ -41,6 +98,46 @@ function MapRecenter({ target }) {
     return null
 }
 
+// Plays a short two-tone alert chime using the Web Audio API — no audio
+// file to host, so it can't 404 or fail to load. Reuses one AudioContext
+// across calls instead of creating a new one every time.
+let sharedAudioContext = null
+
+function playAlertSound() {
+    try {
+        if (!sharedAudioContext) {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext
+            sharedAudioContext = new AudioContextClass()
+        }
+        const ctx = sharedAudioContext
+        if (ctx.state === 'suspended') ctx.resume()
+
+        const now = ctx.currentTime
+        const tones = [
+            { freq: 880, start: 0, duration: 0.15 },
+            { freq: 1108.73, start: 0.18, duration: 0.22 },
+        ]
+
+        tones.forEach(({ freq, start, duration }) => {
+            const oscillator = ctx.createOscillator()
+            const gain = ctx.createGain()
+            oscillator.type = 'sine'
+            oscillator.frequency.setValueAtTime(freq, now + start)
+            gain.gain.setValueAtTime(0.0001, now + start)
+            gain.gain.exponentialRampToValueAtTime(0.3, now + start + 0.02)
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + start + duration)
+            oscillator.connect(gain)
+            gain.connect(ctx.destination)
+            oscillator.start(now + start)
+            oscillator.stop(now + start + duration + 0.02)
+        })
+    } catch (err) {
+        // Audio isn't critical to the app's function — never let a sound
+        // failure interrupt the actual incident feed.
+        console.warn('Alert sound failed to play:', err)
+    }
+}
+
 export default function Dashboard({ userId, agencyName }) {
     const [activeTab, setActiveTab] = useState('incidents')
     const [incidents, setIncidents] = useState([])
@@ -50,6 +147,19 @@ export default function Dashboard({ userId, agencyName }) {
     const [searchQuery, setSearchQuery] = useState('')
     const [severityFilter, setSeverityFilter] = useState('all')
     const [showReportModal, setShowReportModal] = useState(false)
+    const [soundEnabled, setSoundEnabled] = useState(() => {
+        const saved = localStorage.getItem(SOUND_PREF_KEY)
+        return saved === null ? true : saved === 'true'
+    })
+
+    // Realtime subscription callbacks are set up once on mount, so they'd
+    // otherwise close over the initial soundEnabled value forever. A ref
+    // keeps them reading the current value on every insert.
+    const soundEnabledRef = useRef(soundEnabled)
+    useEffect(() => {
+        soundEnabledRef.current = soundEnabled
+        localStorage.setItem(SOUND_PREF_KEY, String(soundEnabled))
+    }, [soundEnabled])
 
     async function loadIncidents() {
         const { data, error } = await supabase
@@ -66,7 +176,24 @@ export default function Dashboard({ userId, agencyName }) {
         loadIncidents()
         const channel = supabase
             .channel('incident_clusters_changes')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'incident_clusters' }, () => loadIncidents())
+            .on(
+                'postgres_changes',
+                { event: 'INSERT', schema: 'public', table: 'incident_clusters' },
+                () => {
+                    if (soundEnabledRef.current) playAlertSound()
+                    loadIncidents()
+                }
+            )
+            .on(
+                'postgres_changes',
+                { event: 'UPDATE', schema: 'public', table: 'incident_clusters' },
+                () => loadIncidents()
+            )
+            .on(
+                'postgres_changes',
+                { event: 'DELETE', schema: 'public', table: 'incident_clusters' },
+                () => loadIncidents()
+            )
             .subscribe()
         return () => supabase.removeChannel(channel)
     }, [])
@@ -93,21 +220,16 @@ export default function Dashboard({ userId, agencyName }) {
         window.location.reload()
     }
 
-    const filteredIncidents = incidents.filter((incident) => {
-        const matchesSearch =
-            incident.emergency_type.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            incident.severity.toLowerCase().includes(searchQuery.toLowerCase())
-        const tier = severityLevel(incident.severity).tier
-        const matchesFilter = severityFilter === 'all' || tier === severityFilter
-        return matchesSearch && matchesFilter
-    })
+    const filteredIncidents = filterIncidents(incidents, searchQuery, severityFilter)
 
     return (
         <div style={styles.appWrapper}>
             {/* --- Top nav --- */}
             <div style={styles.topNav}>
                 <div style={styles.topNavLeft}>
-                    <span style={styles.logo}>🛡 Ermergensee</span>
+                    <span style={styles.logo}>
+                        <LogoIcon /> Ermergensee
+                    </span>
                     <button
                         style={{ ...styles.navTab, ...(activeTab === 'incidents' ? styles.navTabActive : {}) }}
                         onClick={() => setActiveTab('incidents')}
@@ -126,10 +248,17 @@ export default function Dashboard({ userId, agencyName }) {
                     >
                         History
                     </button>
-                    <span style={styles.navTabDisabled} title="Not built yet">Resources</span>
-                    <span style={styles.navTabDisabled} title="Not built yet">Analytics</span>
+                    {/*<span style={styles.navTabDisabled} title="Not built yet">Resources</span>*/}
+                    {/*<span style={styles.navTabDisabled} title="Not built yet">Analytics</span>*/}
                 </div>
                 <div style={styles.topNavRight}>
+                    <button
+                        onClick={() => setSoundEnabled((prev) => !prev)}
+                        style={styles.soundToggle}
+                        title={soundEnabled ? 'Mute new-incident alerts' : 'Unmute new-incident alerts'}
+                    >
+                        <SpeakerIcon muted={!soundEnabled} />
+                    </button>
                     <span style={styles.agencyName}>{agencyName || 'Official'}</span>
                     <button onClick={handleSignOut} style={styles.signOutButton}>Sign Out</button>
                 </div>
@@ -157,7 +286,7 @@ export default function Dashboard({ userId, agencyName }) {
                         />
 
                         <div style={styles.filterRow}>
-                            {['critical', 'warning', 'all'].map((tier) => (
+                            {['all', ...SEVERITY_TIERS].map((tier) => (
                                 <button
                                     key={tier}
                                     onClick={() => setSeverityFilter(tier)}
@@ -188,9 +317,9 @@ export default function Dashboard({ userId, agencyName }) {
                                                     : '0 1px 3px rgba(0,0,0,0.08)',
                                         }}
                                     >
-                    <span style={{ ...styles.severityBadge, backgroundColor: sev.color }}>
-                      {incident.emergency_type.toUpperCase()} · {sev.label}
-                    </span>
+                                        <span style={{ ...styles.severityBadge, backgroundColor: sev.color }}>
+                                            {incident.emergency_type.toUpperCase()} · {sev.label}
+                                        </span>
                                         <p style={styles.cardTitle}>
                                             {incident.severity.charAt(0).toUpperCase() + incident.severity.slice(1)}{' '}
                                             {incident.emergency_type.charAt(0).toUpperCase() + incident.emergency_type.slice(1)}
@@ -231,7 +360,7 @@ export default function Dashboard({ userId, agencyName }) {
                                     <span onClick={() => setSelectedIncident(null)} style={styles.closeX}>✕</span>
                                 </div>
                                 <p style={styles.selectedTitle}>
-                                    🔴 {selectedIncident.severity.charAt(0).toUpperCase() + selectedIncident.severity.slice(1)}{' '}
+                                    {selectedIncident.severity.charAt(0).toUpperCase() + selectedIncident.severity.slice(1)}{' '}
                                     {selectedIncident.emergency_type.charAt(0).toUpperCase() + selectedIncident.emergency_type.slice(1)}
                                 </p>
                                 <p style={styles.selectedSub}>
@@ -299,7 +428,7 @@ const styles = {
     },
     topNavLeft: { display: 'flex', alignItems: 'center', gap: '16px' },
     topNavRight: { display: 'flex', alignItems: 'center', gap: '12px' },
-    logo: { fontWeight: 800, fontSize: '16px', color: '#212121' },
+    logo: { display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '16px', color: '#212121' },
     navTab: {
         border: 'none',
         background: 'none',
@@ -312,6 +441,18 @@ const styles = {
     navTabActive: { backgroundColor: '#212121', color: '#fff' },
     navTabDisabled: { padding: '6px 12px', color: '#BDBDBD', cursor: 'not-allowed' },
     agencyName: { fontWeight: 600, color: '#424242' },
+    soundToggle: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: '32px',
+        height: '32px',
+        borderRadius: '6px',
+        border: 'none',
+        backgroundColor: '#F5F5F5',
+        color: '#424242',
+        cursor: 'pointer',
+    },
     signOutButton: {
         padding: '6px 12px',
         borderRadius: '6px',
@@ -345,15 +486,16 @@ const styles = {
         boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
         fontSize: '13px',
     },
-    filterRow: { display: 'flex', gap: '6px', marginTop: '10px' },
+    filterRow: { display: 'flex', gap: '6px', marginTop: '10px', flexWrap: 'wrap' },
     filterButton: {
-        flex: 1,
-        padding: '6px',
+        flex: '1 1 auto',
+        padding: '6px 8px',
         fontSize: '12px',
         borderRadius: '6px',
         border: 'none',
         backgroundColor: '#fff',
         cursor: 'pointer',
+        whiteSpace: 'nowrap',
     },
     filterButtonActive: { backgroundColor: '#212121', color: '#fff', border: 'none' },
     incidentList: { marginTop: '14px', overflowY: 'auto', flex: 1 },
